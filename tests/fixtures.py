@@ -87,3 +87,14 @@ def tree_hash(*roots) -> dict:
         for p in sorted(Path(root).rglob("*")):
             out[str(p)] = hashlib.sha256(p.read_bytes()).hexdigest() if p.is_file() else "dir"
     return out
+
+
+def fake_proc(root, pid, comm, cwd, argv0=None, exe="/usr/bin/x"):
+    d = Path(root) / str(pid)
+    d.mkdir(parents=True)
+    (d / "comm").write_text(comm + "\n")
+    (d / "cmdline").write_bytes((argv0 or comm).encode() + b"\0")
+    (d / "exe").symlink_to(exe)
+    if cwd is not None:
+        (d / "cwd").symlink_to(cwd)
+    return d
