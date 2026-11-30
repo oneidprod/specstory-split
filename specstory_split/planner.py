@@ -41,7 +41,7 @@ def plan_cuts(t, subagent_sizes: dict[str, int], total: int, cfg) -> list[int]:
             if largest < line:
                 return cuts
     if not options:
-        raise Refused(f"no safe place to cut (no usable compaction point in a {total / 1e6:.1f} MB session)")
+        raise Refused(f"no safe cut: no usable compaction point in a {total / 1e6:.1f} MB session")
     smallest = min(largest for largest, _ in options)
     raise Refused(f"no safe cut: the largest part would still be {smallest / 1e6:.1f} MB, "
                   f"and the split line is {cfg.split_bytes / 1e6:.1f} MB")
