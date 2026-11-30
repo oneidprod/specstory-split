@@ -15,6 +15,7 @@ class Tool:
     def __init__(self, env, ss, cfg, allow_unknown, proc_root):
         self.env, self.ss, self.cfg = env, ss, cfg
         self.allow_unknown, self.proc_root = allow_unknown, proc_root
+        self.kept = []  # (ids, backup) of every split that is now in place
 
     def whole_log(self):
         return synclog.parse(synclog.read_since(self.env.debug_log, 0))
@@ -64,7 +65,8 @@ class Tool:
     def split_one(self, sid, cfg, confirm=None):
         try:
             result = split.execute(self.env, sid, cfg, self.ss, allow_unknown=self.allow_unknown,
-                                   confirm=confirm, proc_root=self.proc_root)
+                                   confirm=confirm, proc_root=self.proc_root,
+                                   installed=lambda ids, saved: self.kept.append((ids, saved)))
         except (Refused, OSError) as e:
             print(f"{sid[:8]}: not split: {e}")
             return None
@@ -124,12 +126,17 @@ class Tool:
         for sid in failed:
             print(f"{sid[:8]}: upload failed: {new[sid].error}")
         before = set(self.env.sessions())
+        silent = [s for s in self.env.sessions() if not (s in new and new[s].outcome)]
+        for sid in silent:
+            print(f"{sid[:8]}: upload not confirmed: sync reported no result for it")
+        if silent and len(silent) == len(before):
+            print("no upload was confirmed; is SpecStory signed in and cloud sync on?")
         cfg = self.config_for([new[s] for s in candidates])
         good = self.split_and_sync(candidates, cfg)
-        if not candidates:
+        if not candidates and not silent:
             print("nothing was rejected as too large")
         self.report_rest(set(candidates) | (set(self.env.sessions()) - before))
-        return 0 if good and not failed else 2
+        return 0 if good and not failed and not silent else 2
 
     def fingerprint(self, sid):
         files = [self.env.transcript(sid), *sizes.subagent_files(self.env, sid)]
@@ -161,8 +168,12 @@ class Tool:
                 elif state == "split" or (entry and entry.outcome == "too_large"):
                     print(text)
                     candidates.append(sid)
+                    continue
                 elif state == "warn":
                     print(f"{text}  (consider starting a fresh session)")
+                if not (entry and entry.outcome in (*CONFIRMED, "error", "too_large")):
+                    print(f"{sid[:8]}: upload not confirmed: the log has no result for it")
+                    good = False
             cfg = self.config_for([new[s] for s in candidates if s in new])
             good = self.split_and_sync(candidates, cfg) and good
         except (Refused, OSError) as e:
@@ -194,8 +205,23 @@ def _ask(preview: str) -> bool:
     return sys.stdin.readline().strip().lower() in ("y", "yes")
 
 
+def _report_interrupt(kept) -> None:
+    def say(text):
+        print(text, file=sys.stderr)
+
+    if not kept:
+        say("specstory-split: interrupted; no split was completed (an unfinished one is restored from its backup)")
+        return
+    say("specstory-split: interrupted. A completed split is kept; its upload may not be confirmed.")
+    for ids, saved in kept:
+        say(f"  {ids[0][:8]} is kept as {len(ids)} parts; backup: {saved}")
+        say(f"  resume with: specstory-split run --resume {ids[-1]}")
+    say("  any other, unfinished split was restored from its backup")
+
+
 def main(argv=None, *, env=None, ss=None, proc_root: Path = Path("/proc")) -> int:
     args = _parser().parse_args(argv)
+    tool = None
     try:
         env = env or Env(Path.home(), (args.project or Path.cwd()).resolve())
         tool = Tool(env, ss or Specstory(), load_config(args.config), args.allow_unknown, proc_root)
@@ -213,7 +239,7 @@ def main(argv=None, *, env=None, ss=None, proc_root: Path = Path("/proc")) -> in
         print(f"specstory-split: {e}", file=sys.stderr)
         return 2
     except (KeyboardInterrupt, split.Interrupted):
-        print("specstory-split: interrupted; an unfinished split is restored from its backup", file=sys.stderr)
+        _report_interrupt(tool.kept if tool else [])
         return 130
     except Exception as e:  # the message could quote transcript contents, so give the type only
         print(f"specstory-split: unexpected error: {type(e).__name__}", file=sys.stderr)

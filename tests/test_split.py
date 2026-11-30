@@ -183,6 +183,26 @@ class RefusalTest(Base):
             return True
         self.refused("Claude process 9", confirm=confirm)
 
+    def test_change_before_backup_refused(self):
+        sdir = self.env.session_dir(self.sid)
+        for target, extra in ((self.env.transcript(self.sid), b'{"type":"mode","late":1}\n'),
+                              (sdir / "subagents" / "agent-ccc333ccc.jsonl", b'{"type":"user"}\n'),
+                              (sdir / "subagents" / "agent-ddd444ddd.jsonl", b'{"type":"user"}\n'),
+                              (sdir / "tool-results" / "late.txt", b"late")):
+            with self.subTest(target.name):
+                saved = target.read_bytes() if target.exists() else None
+
+                def confirm(_):  # the session was resumed and closed while the prompt waited
+                    with open(target, "ab") as f:
+                        f.write(extra)
+                    return True
+
+                with self.assertRaisesRegex(Refused, "changed"):
+                    self.run_split(confirm=confirm)
+                self.assertTrue(target.read_bytes().endswith(extra))  # the new data is still live
+                target.write_bytes(saved) if saved is not None else target.unlink()
+                self.assert_untouched()
+
     def test_live_change_after_backup_refused(self):
         for target in (self.env.transcript(self.sid), self.env.session_dir(self.sid) / "tool-results" / "r2.txt"):
             with self.subTest(target.name):

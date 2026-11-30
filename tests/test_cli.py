@@ -196,6 +196,58 @@ class CliTest(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("unknown", out)
 
+    def test_interrupt_after_a_finished_split_says_it_is_kept(self):
+        sid = self.big()
+        calls = []
+
+        def sync(env):
+            calls.append(1)
+            if len(calls) == 1:
+                return L.too_large(sid, limit=1_600_000)
+            raise KeyboardInterrupt
+
+        with mock.patch.object(self.ss, "sync", sync):
+            code, out = self.cli("auto")
+        self.assertEqual(code, 130)
+        last = out[out.index("interrupted"):]
+        self.assertIn("is kept", last)
+        self.assertTrue(any(f"--resume {i}" in last for i in self.env.sessions() if i != sid))
+        self.assertIn(str(self.tmp / "backups"), last)
+        self.assertNotIn("restored", last.split("\n")[0])
+
+    def test_interrupt_during_install_says_nothing_was_split(self):
+        sid = self.big()
+        from specstory_split import split
+        with mock.patch.object(split, "_rename", side_effect=KeyboardInterrupt):
+            code, out = self.cli("split", sid, answers="y\n")
+        self.assertEqual((code, self.env.sessions()), (130, [sid]))
+        self.assertIn("no split was completed", out)
+        self.assertNotIn("is kept", out)
+
+    def test_auto_without_any_sync_result_is_not_success(self):
+        self.small()
+        self.fake.set(sync_logs=['time=2026-01-01T00:00:00.000Z level=INFO msg="x"\n'])
+        code, out = self.cli("auto")
+        self.assertEqual(code, 2, out)
+        self.assertIn("not confirmed", out)
+        self.assertNotIn("nothing was rejected", out)
+
+    def test_auto_with_one_session_unconfirmed(self):
+        done, silent = self.small(), self.small()
+        self.fake.set(sync_logs=[L.skip(done)])
+        code, out = self.cli("auto")
+        self.assertEqual(code, 2, out)
+        self.assertRegex(out, f"{silent[:8]}.*not confirmed")
+        self.assertNotRegex(out, f"{done[:8]}.*not confirmed")
+
+    def test_run_warns_when_a_changed_session_has_no_result(self):
+        sid = self.small()
+        self.fake.set(run_append={str(self.env.transcript(sid)): '{"type":"mode"}\n'},
+                      sync_logs=['time=2026-01-01T00:00:00.000Z level=INFO msg="x"\n'])
+        code, out = self.cli("run")
+        self.assertEqual(code, 2, out)
+        self.assertRegex(out, f"{sid[:8]}.*not confirmed")
+
     def test_unexpected_error_hides_details(self):
         self.small()
         with mock.patch("specstory_split.sizes.measure", side_effect=KeyError("SECRET")):

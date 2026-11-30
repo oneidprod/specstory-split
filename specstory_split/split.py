@@ -3,6 +3,7 @@ import bisect
 import contextlib
 import dataclasses
 import filecmp
+import hashlib
 import json
 import os
 import re
@@ -205,6 +206,19 @@ def _same_tree(a: Path, b: Path) -> bool:
     return files(a) == files(b) and all(filecmp.cmp(a / f, b / f, shallow=False) for f in files(a))
 
 
+def _digests(root: Path) -> dict:
+    return {p.relative_to(root): hashlib.sha256(p.read_bytes()).hexdigest()
+            for p in root.rglob("*") if p.is_file()}
+
+
+def _check_backup(t, session_files: dict, saved: Path) -> None:
+    """The parts are built from what was read before the prompt and the render. The backup
+    must hold exactly that, or something was added meanwhile and a split would drop it."""
+    if ((saved / f"{t.sid}.jsonl").read_bytes() != b"\n".join(t.lines) + b"\n"
+            or _digests(saved / "session-dir") != session_files):
+        raise Refused("the session changed while the split was being prepared; nothing was modified")
+
+
 def _check_live(env: Env, sid: str, saved: Path) -> None:
     if not (filecmp.cmp(env.transcript(sid), saved / f"{sid}.jsonl", shallow=False)
             and _same_tree(env.session_dir(sid), saved / "session-dir")):
@@ -249,8 +263,11 @@ def _install(env: Env, parts: list[Part], staged: Env) -> None:
 
 
 def execute(env: Env, sid: str, cfg, ss, *, allow_unknown: bool = False, confirm=None,
-            proc_root: Path = Path("/proc"), now: datetime | None = None) -> Result:
+            proc_root: Path = Path("/proc"), now: datetime | None = None, installed=None) -> Result:
+    """`installed(ids, backup)` is called once the new parts are in place and verified;
+    from then on the split is kept, whatever else happens."""
     t = transcript.load(env.transcript(sid))
+    session_files = _digests(env.session_dir(sid))
     unknown = unknown_versions(t, ss.version())
     if unknown and not allow_unknown:
         raise Refused(f"not tested with {', '.join(unknown)}; use --allow-unknown to split anyway")
@@ -269,6 +286,7 @@ def execute(env: Env, sid: str, cfg, ss, *, allow_unknown: bool = False, confirm
             raise Refused("split declined; nothing changed")
 
     saved = backup.make(env, sid, cfg, now or datetime.now())
+    _check_backup(t, session_files, saved)
     new_ids = [str(uuid.uuid4()) for _ in cuts]
     parts = build(t, cuts, owners, new_ids)
     # same filesystem as the live files, so install is made of renames
@@ -302,6 +320,8 @@ def execute(env: Env, sid: str, cfg, ss, *, allow_unknown: bool = False, confirm
                     except BaseException as e:
                         raise Refused(f"RESTORE FAILED ({type(e).__name__}); the originals are in {saved}") from e
                 raise
+            if installed:
+                installed([p.sid for p in parts], saved)
     finally:
         shutil.rmtree(staging, ignore_errors=True)
 
